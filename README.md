@@ -1,34 +1,106 @@
 # Mechanistic-Intervention-of-Large-Language-Models-via-Sparse-AutoEncoders
-Mechanistic interpretability research project exploring inference-time activation editing using Sparse Autoencoders (SAEs) to improve factual reasoning in Large Language Models without retraining.
 
+Inference-time editing of GPT-2 Small through sparse autoencoder (SAE) features. Features of a pretrained SAE (`gpt2-small-res-jb`, layer 8, `blocks.8.hook_resid_pre`) are scaled during the forward pass so that a chosen next word, usually a true answer that GPT-2 ranks below first, becomes its top prediction. No retraining and no weight changes. Only the change caused by the edit is added to the residual stream, so SAE reconstruction error is not injected.
 
-## Status and benchmarks
+## Results
 
-- Current app: `experiment_app.py` (Streamlit) with five tabs - Hybrid Mute & Boost, Monosemanticity Analysis, Session History & Benchmarks, Sequential vs Batched Proof, and **Batch: Last vs All Tokens**.
-- Latest benchmark write-up: [Research Journal Entry 20](docs/Research_Journal/20.md) - worked run, control prompts and a 34-run paired study, with tables and figures. Data: `benchmark_results/candidate_source_study/`.
-- **Headline result (GPT-2 small, layer 8, 13 valid prompts):** drawing candidate features from *all prompt positions* brought the target to rank #1 on **10/13** prompts vs **4/13** for *last token only* (9 wins, 4 ties, 0 losses; identical and reproducible across two independent runs). Last-token failed in every case because it ran out of usable features (mean 56 candidates vs 281).
-- Limits: one model and layer, hand-picked prompts, success = rank #1 on the next token only, side effects not yet measured (see Entry 20, Sections 7 and 9).
-- Reproduce: `python run_batch.py data/candidate_source_batch_spec.json` (about 5 minutes on a CUDA GPU), or use the Batch tab.
-- Earlier results: layer benchmarks in `benchmark_results/`, journal entries in `docs/Research_Journal/`.
+### Main comparison: gradient descent against a fixed-strength sweep
+
+300 held-out CounterFact prompts whose true answer starts at rank 2 to 1000. Both methods draw from the top 200 SAE features over all prompt positions ([Entry 29](docs/Research_Journal/29.md), GTX 1660 Ti).
+
+| Method | Target reached rank 1 | Median same-prompt KL | Mean time per prompt |
+|---|---|---|---|
+| Sweep, mute 0.6 / boost 0.5 | 94 / 300 (31.3%) | 0.259 | 49.7 s |
+| Sweep, mute 1.0 / boost 2.0 (same 0x to 3x range as below) | 161 / 300 (53.7%) | 0.600 | 38.5 s |
+| Gradient descent, one multiplier (0x to 3x) per feature | **271 / 300 (90.3%)** | **0.144** | **7.7 s** |
+
+Read with these limits:
+- Rank 1 is a low bar. The median target probability at rank 1 is 7.7%.
+- Only the gradient-descent loss has a side-effect (KL) term, so its lower same-prompt KL is partly by construction. On 20 unrelated prompts its KL (0.0088) is below the wide sweep (0.029) but above the 0.6 / 0.5 sweep (0.0045).
+- Next word only, one run, one model, one layer. Only two sweep settings were run.
+- The method is given the target word. It has not been compared with putting the fact in the prompt, or with ROME, IKE or DiffMean on the same prompts.
+
+### Rank 1 is not evidence that a fact was recovered
+
+- An additive variant that switches on silent features pushed **random unrelated words** to rank 1 on 20 of 20 prompts (multipliers alone: 1 of 20). It is not treated as a fix ([Entry 30](docs/Research_Journal/30.md)).
+- Reworded prompts: the multiplier edit reached rank 1 on only 9% of rewordings (40 prompts).
+- With the edit kept on during generation, loops rose from 0% to 12%, and the target overrode "Do not say the word X" more often (45% unedited, 68% edited).
+- The earlier rule "cannot be steered, so the model does not know it" is withdrawn.
+
+### Sweep design studies
+
+These use smaller, hand-picked prompt sets and earlier settings (Top N 120, mute 0.6, boost 0.5).
+
+- **Candidate source** ([Entry 20](docs/Research_Journal/20.md), 13 prompts): features from all prompt positions reached rank 1 on 10 of 13, last token only on 4 of 13.
+- **Safety filter** (rejects a mute or boost that, applied alone, worsens the target's rank or probability): in a 45-prompt pilot, rank 1 on 29 with the filter and 19 without; in a 131-prompt, last-token study, 41 and 35. Data: `docs/Research_Journal/packs/entry21_*`; the journal write-up is not finished. The gradient-descent method does not use this filter.
+- **Batched evaluation** ([Entry 14](docs/Research_Journal/14.md), layer benchmark): model forward calls per prompt and layer fell from 126 to 6, with identical safety decisions.
+
+The **10 of 13** and **271 of 300** figures measure different things and are not before-and-after numbers. 10 of 13 compares two candidate sources inside the fixed sweep on 13 hand-picked prompts. 271 of 300 compares gradient descent with that sweep on 300 held-out prompts.
+
+### Learned strengths (partial result)
+
+Measured only on a stand-in computed from cached states, not the real sweep ([Entry 26](docs/Research_Journal/26.md), 300 test prompts). One better global pair (mute 0.98, boost 1.81) reached rank 1 on 38.7% against 25.0% for 0.6 / 0.5, with about double the side effects. A network choosing strengths per prompt (39.7%) was not distinguishably better than the global pair.
+
+### Transfer to GPT-2 Medium (side study)
+
+The change an edit makes in Small is mapped into Medium's residual stream by a linear map ([Entries 31 to 37](docs/Research_Journal/)). Every pre-set bar for transferring edits or facts failed.
+
+| Test | Result |
+|---|---|
+| Edit tuned in Small, added to Medium (88 test records) | median target rank 142 to 14; rank 1 on 8% |
+| Map trained on edits | rank 1 on 18% (bar: 50%) |
+| Edit re-tuned while reading Medium's output (a ceiling, not a transfer) | rank 1 on 95% |
+| Medium's state replaces Small's | Small's accuracy falls from 8.3% to 7.2% |
+| 50/50 mix of the two states | held-out accuracy 8.5% to 9.5% (needs Medium at run time) |
+
+The gain on reworded prompts was not shown to differ from pushing a random word ([Entry 33](docs/Research_Journal/33.md)), so these results do not show that a fact was transferred.
+
+A ROME baseline runs on GPT-2 Small ([log](docs/rome_baseline/PROGRESS.md)); the head-to-head comparison with the methods above has not been run.
 
 ## Running it
 
-**Windows + NVIDIA GPU** (the machines the project was built on): `python -m venv .venv`, `.venv\Scripts\pip install -r requirements.txt` (note: the `torch==` line there does not match the working environment, torch 2.6.0+cu124), then `.venv\Scripts\streamlit.exe run experiment_app.py`.
+**Windows + NVIDIA GPU** (the recorded results used Python 3.13.7 and torch 2.6.0+cu124). `requirements.txt` pins `torch==2.13.0` and a matching `torchvision`, which is not that environment. To match it, install torch first and skip those two lines:
 
-**macOS (Apple Silicon)**, uses the Apple GPU through PyTorch's MPS backend, falls back to the CPU:
-```bash
-bash scripts/setup_mac.sh            # creates .venv, installs mac_requirements.txt, prints the device it will use
-bash scripts/get_data_mac.sh         # only for the test tools: downloads CounterFact and builds the hard set (the app's Prototype lab does not need it)
-python tools/check_mac_parity.py     # checks this Mac reproduces the saved Windows results (add --full for the 5 additive self-checks)
-bash scripts/run_app_mac.sh          # app at http://localhost:8501
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
+findstr /v /b "torch" requirements.txt > requirements-notorch.txt
+.venv\Scripts\pip install -r requirements-notorch.txt
+.venv\Scripts\streamlit.exe run experiment_app.py
 ```
-- The code picks `cuda`, then `mps`, then `cpu`. Force one with `FEATURESCALPEL_DEVICE=cpu|mps|cuda` (use `cpu` if MPS misbehaves).
-- Timings are not comparable across machines (CUDA, MPS and CPU differ); compare methods only on one machine.
-- The Prototype lab tab (gradient-descent edit, additive edit, baseline-vs-edited text, follow-up prompts) is the current main tab and works on any device. The Batch tab's GPU memory panel is NVIDIA-specific; on a Mac it shows a short unified-memory note and caps background workers at 2.
-- Not ported: the GPU-timing benchmark scripts at the repository root (`test_gpu_benchmark.py`, `run_speed_analysis.py`, `layer_benchmark.py`); they measure CUDA hardware specifically.
-- Status of the Mac port: written and tested on the CPU path of a Windows PC; **not yet run on a real Mac** (see `docs/handoff_2026-10-05_mac.md`).
 
-## Where the work stands
-Read `docs/handoff_2026-10-05_mac.md` first (state, results, planned work), then `docs/research_roadmap.md` and the latest Research Journal entries (28 to 30).
+**macOS (Apple Silicon)**, using MPS with a CPU fallback:
 
-**Cross-model transfer (branch `cross-model-transfer`, from 2026-10-09):** sending the change an edit makes in GPT-2 small into GPT-2 medium (and the reverse) through a translator fitted on ordinary text, at inference time, with no weight changed. Start with `docs/handoff_2026-10-10_cross_model.md`, the runbook `docs/cross_model_transfer/PLAN.md` and Research Journal Entry 31. Done so far: translators (steps A0 to A2), a country-swap control that passes its pre-set gate (B1), and, overnight 2026-10-10 (Research Journal Entry 32), a controlled export of the gradient-descent edit from small to medium: it fails its pre-set gate (top-1 5% and 8%) but moves the target about tenfold in rank, lifts rewordings 15 to 16 points and costs neighbouring facts 4 to 5 points, far more specifically than a plain word push; a neural translator exports no better; the fact-or-word-push test gives read-out steering as its rule is written (weak). Import of real facts is not done. Later on 2026-10-10 (Research Journal Entry 33): adding the translated edit at several layers of medium does not help (Gate 4 fails); an edit tuned directly through the translator against medium's output makes the target medium's top answer on 95% of records (the original edit: 8%), so the channel can carry a rank-1 edit and the mismatch is between what moves small and what moves medium (Gate 5 fails only on the neighbour line, 8 points against 5); a linear translator trained on edits with an output-matching loss (step D7, nothing tuned on medium at test time) roughly doubles top-1 over the ridge map (8% to 18%) but fails its pre-set gate (50%). Related work: `docs/cross_model_transfer/RELATED_WORK.md` (Chen et al., NeurIPS 2025, affine stitching between GPT-2 small and medium and others, no fact edits). Later (Entry 33 sections 4.4 to 4.6): more training edits help unevenly, longer training neither helps nor hurts (a first look that suggested otherwise came from a fragile dose rule), and the single linear map plateaus at about 20% top-1; the paper's skeleton, claims and caveats are in `docs/cross_model_transfer/PAPER_NOTES.md`, the logging rules in `CLAUDE.md`. A direct rank-1 term in the map's training loss (D10, Entry 33 section 4.7) fits the training targets but not unseen ones: Gate 7 fails. Import (Entries 34 and 35): medium knows 780 facts that small gets wrong; replacing small's layer-8 state with medium's translated state rescues one in three of them (controls about 0) but breaks facts small knew and lowers small's overall accuracy, so Gate 8 fails.
+```bash
+bash scripts/setup_mac.sh            # creates .venv, installs mac_requirements.txt, prints the device
+bash scripts/run_app_mac.sh          # app at http://localhost:8501
+bash scripts/get_data_mac.sh         # only for the test tools: CounterFact and the hard set
+python tools/check_mac_parity.py     # compare with saved Windows results (--full adds the additive self-checks)
+```
+
+- Device order is `cuda`, `mps`, `cpu`; force one with `FEATURESCALPEL_DEVICE`.
+- The app has been launched on Apple Silicon, but the parity check has not been recorded there.
+- Compare timings only within one machine.
+- The main editor is in the **Prototype lab** tab; the sweep is in **Hybrid mute and boost**.
+- Cross-model transfer has its own tab and a web demo (`transfer_demo/`; the page needs Node.js, `npm install` in `transfer_demo/web`).
+
+## Reproducing
+
+```bash
+# Candidate-source study (about 5 minutes on a CUDA GPU)
+python run_batch.py data/candidate_source_batch_spec.json
+
+# Gradient descent against the sweep (needs datasets/counterfact.json and the built hard set;
+# about 9 hours on a GTX 1660 Ti for all 300 prompts)
+python tools/compare_sweep_vs_gradient.py --n-per-band 0
+```
+
+## Where things are
+
+| What | Path |
+|---|---|
+| App | `experiment_app.py` |
+| Gradient-descent editor | `src/gradient_editing.py` |
+| Sweep and safety filter | `src/hybrid_runner.py`, `src/editing.py` |
+| Transfer study | `src/transfer/`, `tools/transfer/`, [plan and gates](docs/cross_model_transfer/PLAN.md) |
+| Research journal and data packs | `docs/Research_Journal/` |
